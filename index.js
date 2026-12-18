@@ -8,7 +8,14 @@ require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
 const express = require('express');
-const { Client, Events, GatewayIntentBits } = require('discord.js');
+const {
+    Client,
+    Events,
+    GatewayIntentBits,
+    MessageFlags,
+    PermissionFlagsBits,
+    SlashCommandBuilder,
+} = require('discord.js');
 
 const TOKEN = process.env.TOKEN;
 if (!TOKEN) {
@@ -26,6 +33,9 @@ const cfg = {
     recoveryAmount: 93,
     recoveryDelayMs: 8 * 60 * 60 * 1000,  // 8 hours of blackout
     slowmodeSeconds: 10,
+
+    operatorCooldownMs: 30_000,   // wait between repair attempts, per user
+    adminsBypassCooldown: true,   // lets admins test without waiting
 
     ids: {
         powerChannel: '1479622905439719424',
@@ -65,7 +75,7 @@ const triviaPool = [
     { question: "Who is the bestest backaways member?\n**(PowerBot detected: Answer is VERY WRONG. and has one word)**", answer: "Tyro", time: 5 * MIN },
     { question: "GLORY GREATEST COUNTRY!!!\n**(PowerBot detected: Answer has one word, or can have multiple)**", answer: ["Glory to arstotzka", "Arstotzka"], time: 5 * MIN },
     { question: "What is BA-1s original STEAM username?\n**(PowerBot detected: Answer has one word, without any numbers)**", answer: "Killer", time: 5 * MIN },
-    { question: "What is BA-5/Fire eyes IP address =)\n**(P0werB0t d3t##t3d# 3##)**", answer: ["IDK", "TELL ME IT DAVID", "TELLMEITDAVID", "TELL ME IT FIRE", "TELLMEITFIRE"], time: 20 * MIN },
+    { question: "What is David Lee's/Fire eyes IP address =)\n**(P0werB0t d3t##t3d# 3##)**", answer: ["IDK", "TELL ME IT DAVID", "TELLMEITDAVID", "TELL ME IT FIRE", "TELLMEITFIRE"], time: 20 * MIN },
     { question: "What IS Fire?\n**(PowerBot detected: Awnser is three words, and very mean :c)**", answer: ["Tree-Fucking pixie", "Tree Fucking pixie", "TreeFuckingPixie", "TreeFucking pixie"], time: 5 * MIN },
     { question: "*I need cash now call:*\n**(PowerBot detected: Answer contains numbers, letters, spaces, AND dashes)**", answer: "JG Wentworth 877-CASH-NOW", time: 5 * MIN },
     { question: "What is blue and smells like red paint?\n**(PowerBot detected: Answer has two words)**", answer: "Blue paint", time: 5 * MIN },
@@ -85,9 +95,10 @@ const codePuzzlePool = [
 ];
 
 // Fire Eyes override puzzles
-// NOTE: double-check these two, I couldn't reproduce the answers by hand:
-//   - "Upx3ifo" does not decode to "Failur3" with any simple cipher I tried
-//   - the number sequence continues to 3 by my math, not 5
+// Solutions:
+//   - Number sequence: alternately subtract/add consecutive primes
+//     (-2 +3 -5 +7 -11 +13 -17 +19 -23 +29 -31), so 36 - 31 = 5
+//   - "Upx3ifo": Caesar shift of 15 over a 27-character alphabet (a-z plus "3")
 const firesPuzzlePool = [
     { question: "ERROR Encoded Message: 23 21 24 19 26 15 28 11 30 7 36 ?", answer: "5", time: 60_000 },
     { question: "ERROR: Sequence corrupted → Upx3ifo", answer: "Failur3", time: 60_000 },
@@ -143,6 +154,7 @@ let powerMessage = null;
 let lastLogMessage = null;
 let recoveryTimeout = null;
 let activeEvent = null;                 // non-null while trivia/puzzle/override is running
+const operatorCooldowns = new Map();    // userId -> timestamp of their last accepted repair
 let messageQueue = Promise.resolve();   // processes power-channel messages one at a time
 
 // ---------------------------------------------------------------------
@@ -406,6 +418,20 @@ async function handleOperatorMessage(msg) {
         return;
     }
 
+    // Per-user cooldown so nobody can spam repair attempts for free rolls.
+    const bypass = cfg.adminsBypassCooldown &&
+        msg.member?.permissions.has(PermissionFlagsBits.Administrator);
+    const remaining = (operatorCooldowns.get(msg.author.id) ?? 0) + cfg.operatorCooldownMs - Date.now();
+    if (!bypass && remaining > 0) {
+        await msg.delete().catch(() => {});
+        const warn = await msg.channel.send(
+            `ERROR\n T3RM1NAL 0V3RH34T1NG\n C00LD0WN: ${Math.ceil(remaining / 1000)}s`
+        );
+        deleteLater(warn, 4000);
+        return;
+    }
+    operatorCooldowns.set(msg.author.id, Date.now());
+
     state.lastOperatorId = msg.author.id;
     saveState();
 
@@ -580,6 +606,127 @@ process.on('unhandledRejection', err => console.error('Unhandled rejection:', er
 process.on('uncaughtException', err => console.error('Uncaught exception:', err));
 
 // ---------------------------------------------------------------------
+//  ADMIN SLASH COMMANDS  (Administrator only; replies are private)
+//    /power status          show grid status
+//    /power set <0-100>     set the power level
+//    /blackout end          end the current blackout early
+//    /event start <type>    trigger a trivia question or code puzzle
+// ---------------------------------------------------------------------
+const commandDefs = [
+    new SlashCommandBuilder()
+        .setName('power')
+        .setDescription('PowerBot admin: power grid controls')
+        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+        .addSubcommand(sub => sub
+            .setName('status')
+            .setDescription('Show the current grid status'))
+        .addSubcommand(sub => sub
+            .setName('set')
+            .setDescription('Set the power level')
+            .addIntegerOption(opt => opt
+                .setName('amount')
+                .setDescription(`New power level (0-${cfg.maxPower})`)
+                .setMinValue(0)
+                .setMaxValue(cfg.maxPower)
+                .setRequired(true))),
+
+    new SlashCommandBuilder()
+        .setName('blackout')
+        .setDescription('PowerBot admin: blackout controls')
+        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+        .addSubcommand(sub => sub
+            .setName('end')
+            .setDescription('End the current blackout early')),
+
+    new SlashCommandBuilder()
+        .setName('event')
+        .setDescription('PowerBot admin: sabotage events')
+        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+        .addSubcommand(sub => sub
+            .setName('start')
+            .setDescription('Start a trivia question or code puzzle')
+            .addStringOption(opt => opt
+                .setName('type')
+                .setDescription('Which kind of event')
+                .setRequired(true)
+                .addChoices(
+                    { name: 'Trivia', value: 'trivia' },
+                    { name: 'Code puzzle', value: 'puzzle' },
+                ))),
+].map(c => c.toJSON());
+
+async function registerCommands(guild) {
+    try {
+        await guild.commands.set(commandDefs);
+        console.log('Slash commands registered');
+    } catch (err) {
+        console.error(
+            'Could not register slash commands. Is the bot invited with the "applications.commands" scope?',
+            err.message
+        );
+    }
+}
+
+function statusText() {
+    const blackout = state.isLocked
+        ? `yes${state.recoveryEndsAt ? `, reboots <t:${Math.floor(state.recoveryEndsAt / 1000)}:R>` : ''}`
+        : 'no';
+    return [
+        `**Power:** ${state.power}%  ${powerBar()}`,
+        `**Blackout:** ${blackout}`,
+        `**Event running:** ${activeEvent ? 'yes' : 'no'}`,
+        `**Last operator:** ${state.lastOperatorId ? `<@${state.lastOperatorId}>` : 'none'}`,
+        `**Repair cooldown:** ${cfg.operatorCooldownMs / 1000}s per user`,
+    ].join('\n');
+}
+
+client.on(Events.InteractionCreate, async interaction => {
+    if (!interaction.isChatInputCommand()) return;
+
+    const ephemeral = { flags: MessageFlags.Ephemeral };
+
+    // Discord already hides these from non-admins, but never trust that alone.
+    if (!interaction.inGuild() || !interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+        await interaction.reply({ content: 'Admins only.', ...ephemeral }).catch(() => {});
+        return;
+    }
+
+    try {
+        await interaction.deferReply(ephemeral);
+        const sub = interaction.options.getSubcommand();
+
+        if (interaction.commandName === 'power' && sub === 'status') {
+            await interaction.editReply(statusText());
+
+        } else if (interaction.commandName === 'power' && sub === 'set') {
+            const amount = interaction.options.getInteger('amount', true);
+            await applyPower(amount - state.power); // 0 locks the grid, above 0 unlocks it
+            await interaction.editReply(`Power set to ${state.power}%.`);
+
+        } else if (interaction.commandName === 'blackout' && sub === 'end') {
+            if (!state.isLocked) {
+                await interaction.editReply('The grid is not in a blackout.');
+            } else {
+                await applyPower(cfg.recoveryAmount); // same as a normal reboot
+                await interaction.editReply(`Blackout ended. Power restored to ${state.power}%.`);
+            }
+
+        } else if (interaction.commandName === 'event' && sub === 'start') {
+            if (activeEvent) {
+                await interaction.editReply('An event is already running.');
+            } else {
+                const type = interaction.options.getString('type', true);
+                startEvent(interaction.guild, type === 'puzzle' ? 2 : 1); // not awaited
+                await interaction.editReply(`Started a ${type === 'puzzle' ? 'code puzzle' : 'trivia question'}.`);
+            }
+        }
+    } catch (err) {
+        console.error('Command error:', err);
+        await interaction.editReply('Something went wrong. Check the console.').catch(() => {});
+    }
+});
+
+// ---------------------------------------------------------------------
 //  STARTUP
 // ---------------------------------------------------------------------
 loadState();
@@ -593,6 +740,8 @@ client.once(Events.ClientReady, async () => {
         powerMessage = await channel.messages.fetch(state.powerMessageId).catch(() => null);
     }
     await updatePowerMessage();
+
+    if (channel && channel.guild) await registerCommands(channel.guild);
 
     // Resume a blackout that was in progress when the bot went down.
     if (state.isLocked) scheduleRecovery();
