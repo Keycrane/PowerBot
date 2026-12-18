@@ -81,6 +81,15 @@ const triviaPool = [
     { question: "What is blue and smells like red paint?\n**(PowerBot detected: Answer has two words)**", answer: "Blue paint", time: 5 * MIN },
     { question: "Who is the ULTIMATE side character?\n**(PowerBot detected: Answer has one word, and is mean :c)**", answer: ["Stevan", "Yukito", "PowerBot"], time: 5 * MIN },
     { question: "Name one of my dogs =)\n**(Pow34 B0# #3T###3#: 3RR)**", answer: ["Jingle", "Oakley", "Bear", "tiny"], time: 20 * MIN },
+
+    // --- more trivia ---
+    { question: "What has keys but can't open locks?\n**(PowerBot detected: Answer has one word)**", answer: ["Keyboard", "Piano"], time: 5 * MIN },
+    { question: "What do you call a group of crows?\n**(PowerBot detected: Answer has one word, and it is ominous)**", answer: ["Murder", "A murder"], time: 5 * MIN },
+    { question: "Which SCP is known as 'The Sculpture'?\n**(PowerBot detected: Answer contains numbers only)**", answer: ["173", "SCP-173", "SCP 173"], time: 5 * MIN },
+    { question: "What type of animal is SCP 682?\n**(PowerBot detected: Answer has one word)**", answer: "Reptile", time: 5 * MIN },
+    { question: "How many bits are in a byte?\n**(PowerBot detected: Answer contains numbers only)**", answer: "8", time: 5 * MIN },
+    { question: "What is the chemical symbol for gold?\n**(PowerBot detected: Answer has two letters)**", answer: "Au", time: 5 * MIN },
+    { question: "What is the powerhouse of the cell?\n**(PowerBot detected: Answer has one word. Yes, really.)**", answer: ["Mitochondria", "The mitochondria", "Mitochondrion"], time: 5 * MIN },
 ];
 
 const codePuzzlePool = [
@@ -92,6 +101,24 @@ const codePuzzlePool = [
     { question: "ERROR: Encoded Message\nRCVON IDIZ KGPN OZI", answer: "WHATS NINE PLUS TEN", time: 5 * MIN },
     { question: "ERROR: Encoded Message\nXIZ BSF ZPV USZJOH TP IBSE", answer: "WHY ARE YOU TRYING SO HARD", time: 5 * MIN },
     { question: "ERROR: Encoded Message\nNpcl bw pa pz zv tbjo lhzply", answer: "Give up it is so much easier", time: 5 * MIN },
+
+    // --- more code puzzles ---
+    { question: "ERROR: Sequence corrupted\n1 4 9 16 ?", answer: "25", time: 30_000 },
+    { question: "ERROR: Sequence corrupted\n2 3 5 7 11 ?", answer: "13", time: 30_000 },
+    { question: "ERROR: Pattern failure\n1 2 4 7 11 ?", answer: "16", time: 30_000 },
+    { question: "ERROR: Pattern failure\n10 9 7 4 ?", answer: "0", time: 30_000 },
+    { question: "ERROR: Sequence corrupted\n64 32 16 8 ?", answer: "4", time: 30_000 },
+    { question: "ERROR: Sequence corrupted\n1 8 27 64 ?", answer: "125", time: 30_000 },
+    { question: "ERROR: Sequence corrupted\nA C E G ?", answer: "I", time: 30_000 },
+    { question: "ERROR: Arithmetic corrupted\n(12 x 3) - 6 = ?", answer: "30", time: 30_000 },
+    { question: "SCRAMBLED: ckablout (lowercase)", answer: "blackout", time: 30_000 },
+    { question: "ERROR: Encoded Message (binary)\n01010000 01001111 01010111 01000101 01010010", answer: "POWER", time: 5 * MIN },
+    { question: "ERROR: Reversed Message\nGNIVAEL SI REWOP EHT", answer: "THE POWER IS LEAVING", time: 5 * MIN },
+    { question: "ERROR: Encoded Message\nV NZ JNGPUVAT LBH", answer: "I AM WATCHING YOU", time: 5 * MIN },
+    { question: "ERROR: Encoded Message\nWKH OLJKWV DUH IDLOLQJ", answer: "THE LIGHTS ARE FAILING", time: 5 * MIN },
+    { question: "ERROR: Signal detected\n`- . .-. -- .. -. .- .-..`", answer: "TERMINAL", time: 5 * MIN },
+    { question: "ERROR: Encoded Message\n16 15 23 5 18 2 15 20", answer: "POWERBOT", time: 5 * MIN },
+    { question: "ERROR: Encoded Message\nKLDVI", answer: "POWER", time: 5 * MIN },
 ];
 
 // Fire Eyes override puzzles
@@ -103,6 +130,9 @@ const firesPuzzlePool = [
     { question: "ERROR Encoded Message: 23 21 24 19 26 15 28 11 30 7 36 ?", answer: "5", time: 60_000 },
     { question: "ERROR: Sequence corrupted → Upx3ifo", answer: "Failur3", time: 60_000 },
     { question: "SCRAMBLED: pometnoint (lowercase)", answer: "omnipotent", time: 10_000 },
+    { question: "SCRAMBLED: aecphrotsta (lowercase)", answer: "catastrophe", time: 20_000 },
+    { question: "ERROR: Sequence corrupted → 1 11 21 1211 111221 ?", answer: "312211", time: 60_000 },
+    { question: "ERROR: Encoded Message → T1ZFUkxPQUQ=", answer: "OVERLOAD", time: 60_000 },
 ];
 
 // ---------------------------------------------------------------------
