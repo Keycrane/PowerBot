@@ -1,570 +1,603 @@
-// ----- Required Modules -----
+// =====================================================================
+//  PowerBot (rewritten)
+//  Requires: discord.js v14, express, dotenv   |   .env needs TOKEN=...
+//  Privileged intents to enable in the Developer Portal:
+//    SERVER MEMBERS INTENT and MESSAGE CONTENT INTENT
+// =====================================================================
 require('dotenv').config();
-const { Client, GatewayIntentBits } = require('discord.js');
+const fs = require('fs');
+const path = require('path');
 const express = require('express');
+const { Client, Events, GatewayIntentBits } = require('discord.js');
 
-// ----- Bot Setup -----
 const TOKEN = process.env.TOKEN;
+if (!TOKEN) {
+    console.error('Missing TOKEN in .env');
+    process.exit(1);
+}
+
+// ---------------------------------------------------------------------
+//  CONFIG
+// ---------------------------------------------------------------------
+const cfg = {
+    maxPower: 100,
+    powerDecay: 1,
+    intervalMs: 400_000,                  // decay tick (~6.7 min)
+    recoveryAmount: 93,
+    recoveryDelayMs: 8 * 60 * 60 * 1000,  // 8 hours of blackout
+    slowmodeSeconds: 10,
+
+    ids: {
+        powerChannel: '1479622905439719424',
+        triviaChannel: '1492814491744731146',
+
+        fireEyesRole: '1444801071838134464',
+        lowPowerRole: '1479873423692927157',
+        missingRole: '1479623741506846741',
+        criticalSuccessRole: '1479623726319276174',
+        criticalFailureRole: '1479623616319590451',
+        backawaysRole: '1446339217763340298',
+
+        // Tyros (1042092688801013901)  Kranes (1005390783924404274)
+        saboteurUser: '1042092688801013901',
+    },
+
+    // Channels that get slowmode during a blackout
+    slowChannels: [
+        '1444811009507459073',
+        '1444809596484059156',
+        '1444804838729842838',
+        '1444805065998205058',
+        '1444805046251552880',
+        '1444805255572230185',
+        '1444805192364327002',
+    ],
+};
+
+// ---------------------------------------------------------------------
+//  QUESTIONS  (time is in ms)
+// ---------------------------------------------------------------------
+const MIN = 60_000;
+
+const triviaPool = [
+    { question: "What is 9 plus 10?\n**(PowerBot detected: Answer contains numbers only)**", answer: "19", time: 5 * MIN },
+    { question: "Why was 6 afraid of seven?\n**(PowerBot detected: Answer contains numbers only, NO SPACES)**", answer: ["789", "67"], time: 5 * MIN },
+    { question: "Who is the bestest backaways member?\n**(PowerBot detected: Answer is VERY WRONG. and has one word)**", answer: "Tyro", time: 5 * MIN },
+    { question: "GLORY GREATEST COUNTRY!!!\n**(PowerBot detected: Answer has one word, or can have multiple)**", answer: ["Glory to arstotzka", "Arstotzka"], time: 5 * MIN },
+    { question: "What is BA-1s original STEAM username?\n**(PowerBot detected: Answer has one word, without any numbers)**", answer: "Killer", time: 5 * MIN },
+    { question: "What is BA-5/Fire eyes IP address =)\n**(P0werB0t d3t##t3d# 3##)**", answer: ["IDK", "TELL ME IT DAVID", "TELLMEITDAVID", "TELL ME IT FIRE", "TELLMEITFIRE"], time: 20 * MIN },
+    { question: "What IS Fire?\n**(PowerBot detected: Awnser is three words, and very mean :c)**", answer: ["Tree-Fucking pixie", "Tree Fucking pixie", "TreeFuckingPixie", "TreeFucking pixie"], time: 5 * MIN },
+    { question: "*I need cash now call:*\n**(PowerBot detected: Answer contains numbers, letters, spaces, AND dashes)**", answer: "JG Wentworth 877-CASH-NOW", time: 5 * MIN },
+    { question: "What is blue and smells like red paint?\n**(PowerBot detected: Answer has two words)**", answer: "Blue paint", time: 5 * MIN },
+    { question: "Who is the ULTIMATE side character?\n**(PowerBot detected: Answer has one word, and is mean :c)**", answer: ["Stevan", "Yukito", "PowerBot"], time: 5 * MIN },
+    { question: "Name one of my dogs =)\n**(Pow34 B0# #3T###3#: 3RR)**", answer: ["Jingle", "Oakley", "Bear", "tiny"], time: 20 * MIN },
+];
+
+const codePuzzlePool = [
+    { question: "ERROR: Sequence corrupted\n2 4 8 16 ?", answer: "32", time: 30_000 },
+    { question: "ERROR: Sequence corrupted\n5 10 20 40 ?", answer: "80", time: 30_000 },
+    { question: "ERROR: Pattern failure\n1 1 2 3 5 ?", answer: "8", time: 30_000 },
+    { question: "ERROR: Pattern failure\n3 6 9 12 ?", answer: "15", time: 30_000 },
+    { question: "ERROR: Sequence corrupted\n100 90 80 70 ?", answer: "60", time: 30_000 },
+    { question: "ERROR: Encoded Message\nRCVON IDIZ KGPN OZI", answer: "WHATS NINE PLUS TEN", time: 5 * MIN },
+    { question: "ERROR: Encoded Message\nXIZ BSF ZPV USZJOH TP IBSE", answer: "WHY ARE YOU TRYING SO HARD", time: 5 * MIN },
+    { question: "ERROR: Encoded Message\nNpcl bw pa pz zv tbjo lhzply", answer: "Give up it is so much easier", time: 5 * MIN },
+];
+
+// Fire Eyes override puzzles
+// NOTE: double-check these two, I couldn't reproduce the answers by hand:
+//   - "Upx3ifo" does not decode to "Failur3" with any simple cipher I tried
+//   - the number sequence continues to 3 by my math, not 5
+const firesPuzzlePool = [
+    { question: "ERROR Encoded Message: 23 21 24 19 26 15 28 11 30 7 36 ?", answer: "5", time: 60_000 },
+    { question: "ERROR: Sequence corrupted → Upx3ifo", answer: "Failur3", time: 60_000 },
+    { question: "SCRAMBLED: pometnoint (lowercase)", answer: "omnipotent", time: 10_000 },
+];
+
+// ---------------------------------------------------------------------
+//  CLIENT
+// ---------------------------------------------------------------------
 const client = new Client({
     intents: [
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildMessages,
         GatewayIntentBits.MessageContent,
-        GatewayIntentBits.GuildMembers
-    ]
+        GatewayIntentBits.GuildMembers,
+    ],
+    // Nothing the bot sends can ping anyone unless we explicitly allow it.
+    allowedMentions: { parse: [] },
 });
 
-// ----- Configuration -----
-let power = 100;
-const maxPower = 100;
-const powerDecay = 1;
-const intervalMs = 400000;
-const recoveryAmount = 93;
-const recoveryDelay = 28800000;
+// ---------------------------------------------------------------------
+//  STATE  (persisted so a restart doesn't reset the grid)
+// ---------------------------------------------------------------------
+const STATE_FILE = path.join(__dirname, 'powerbot-state.json');
 
-const FireEyesRole = '1444801071838134464';
+const state = {
+    power: cfg.maxPower,
+    isLocked: false,
+    recoveryEndsAt: null,   // timestamp (ms) when the blackout ends
+    missingUserId: null,
+    lastOperatorId: null,
+    powerMessageId: null,
+};
 
-const lowPowerRoleId = '1479873423692927157';
-const missingRoleId = '1479623741506846741';
-let missingUserId = null;
-
-const criticalSuccessRoleId = '1479623726319276174';
-const criticalFailureRoleId = '1479623616319590451';
-
-const triviaAnswerChannelId = '1492814491744731146';
-const powerChannelId = '1479622905439719424';
-
-const slowChannels = [
-    '1444811009507459073',
-    '1444809596484059156',
-    '1444804838729842838',
-    '1444805065998205058',
-    '1444805046251552880',
-    '1444805255572230185',
-    '1444805192364327002'
-];
-
-let powerMessage;
-let lastLogMessage = null;
-let lastOperatorId = null;
-
-let processingMessage = false;
-let isLocked = false;
-let recoveryTimeout = null;
-
-// ----- Sabotage / Trivia Configuration -----
-const saboteurUserId = '1042092688801013901'; // Tyros (1042092688801013901) Kranes(1005390783924404274)
-const backawaysRoleId = '1446339217763340298';
-
-let triviaActive = false;
-let triviaAnswerLock = false;
-
-function resetTriviaState() {
-    triviaActive = false;
-    triviaAnswerLock = false;
-}
-// ----- Trivia Questions -----
-const triviaPool = [
-    { question: "What is 9 plus 10?\n**(PowerBot detected: Answer contains numbers only)**", answer: "19", time: 300000  }, // 5 mins
-    { question: "Why was 6 afraid of seven?\n**(PowerBot detected: Answer contains numbers only, NO SPACES)**", answer: ["789", "67"], time: 300000 }, // 5 mins
-    { question: "Who is the bestest backaways member?\n**(PowerBot detected: Answer is VERY WRONG. and has one word)**", answer: "Tyro", time: 300000 }, // 5 mins
-    { question: "GLORY GREATEST COUNTRY!!!\n**(PowerBot detected: Answer has one word, or can have multiple)**", answer: ["Glory to arstotzka", "Arstotzka"], time: 300000 }, // 5 mins
-    { question: "What is BA-1s original STEAM username?\n**(PowerBot detected: Answer has one word, without any numbers)**", answer: "Killer", time: 300000 }, // 5 mins
-    { question: "What is David Lee's/Fire eyes IP address =)\n**(P0werB0t d3t##t3d# 3##)**", answer: ["IDK","TELL ME IT DAVID","TELLMEITDAVID","TELL ME IT FIRE","TELLMEITFIRE",""," "], time: 1200000 }, // 20 mins
-    { question: "What IS Fire?\n**(PowerBot detected: Awnser is three words, and very mean :c)**", answer: ["Tree-Fucking pixie","Tree Fucking pixie","TreeFuckingPixie","TreeFucking pixie"], time: 300000 }, // 5 mins
-    { question: "*I need cash now call:*\n**(PowerBot detected: Answer contains numbers, letters, spaces, AND dashes)**", answer: "JG Wentworth 877-CASH-NOW", time: 300000 }, // 5 mins
-    { question: "What is blue and smells like red paint?\n**(PowerBot detected: Answer has two words)**", answer: "Blue paint", time: 300000 }, // 5 mins
-    { question: "Who is the ULTIMATE side character?\n**(PowerBot detected: Answer has one word, and is mean :c)**", answer: ["Stevan","Yukito","PowerBot"], time: 300000 }, // 5 mins
-    { question: "Name one of my dogs =)\n**(Pow34 B0# #3T###3#: 3RR)**", answer: ["Jingle","Oakley","Bear","tiny"], time: 1200000 } // 20 mins
-];
-
-// ----- Code Puzzle Questions -----
-const codePuzzlePool = [
-    { question: "ERROR: Sequence corrupted\n2 4 8 16 ?", answer: "32", time: 30000 }, // 30 secs
-    { question: "ERROR: Sequence corrupted\n5 10 20 40 ?", answer: "80", time: 30000 }, // 30 secs
-    { question: "ERROR: Pattern failure\n1 1 2 3 5 ?", answer: "8", time: 30000 }, // 30 secs
-    { question: "ERROR: Pattern failure\n3 6 9 12 ?", answer: "15", time: 30000 }, // 30 secs
-    { question: "ERROR: Sequence corrupted\n100 90 80 70 ?", answer: "60", time: 30000 }, // 30 secs
-    { question: "ERROR: Encoded Message\nRCVON IDIZ KGPN OZI", answer: "WHATS NINE PLUS TEN", time: 300000 }, // 5 mins
-    { question: "ERROR: Encoded Message\nXIZ BSF ZPV USZJOH TP IBSE", answer: "WHY ARE YOU TRYING SO HARD", time: 300000 }, // 5 mins
-    { question: "ERROR: Encoded Message\nNpcl bw pa pz zv tbjo lhzply", answer: "Give up it is so much easier", time: 300000 }, // 5 mins
-];
-
-const FiresPuzzlePool = [
-    { question: "ERROR Encoded Message: 23 21 24 19 26 15 28 11 30 7 36 ?", answer: "5", time: 60000 },
-    { question: "ERROR: Sequence corrupted → Upx3ifo", answer: "Failur3", time: 60000 },
-    { question: "SCRAMBLED: pometnoint (lowercase)", answer: "omnipotent", time: 10000 }
-];
-
-// ----- Trivia Tracking -----
-resetTriviaState(); // prevents trivia answers powering the bot
-
-// ----- Update Power Bar -----
-async function updatePowerMessage() {
-    const channel = client.channels.cache.get(powerChannelId);
-    if (!channel || !channel.isTextBased()) return;
-
-    const barLength = 20;
-    const filled = Math.max(0, Math.floor((power / maxPower) * barLength));
-    const empty = barLength - filled;
-    const bar = '█'.repeat(filled) + '░'.repeat(empty);
-
-    if (!powerMessage) {
-        powerMessage = await channel.send(`Power: ${bar} (${power}%)`);
-    } else {
-        await powerMessage.edit(`Power: ${bar} (${power}%)`);
+function loadState() {
+    try {
+        Object.assign(state, JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')));
+    } catch {
+        /* first run or unreadable file: use defaults */
     }
 }
 
-// ----- Power Decay Interval -----
-setInterval(async () => {
+function saveState() {
     try {
-        const channel = client.channels.cache.get(powerChannelId);
-        if (!channel || !channel.isTextBased()) return;
+        fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2));
+    } catch (err) {
+        console.error('Could not save state:', err.message);
+    }
+}
 
-        if (power > 0) {
-            power -= powerDecay;
-            if (power < 0) power = 0;
-        }
+// Runtime-only (not saved)
+let powerMessage = null;
+let lastLogMessage = null;
+let recoveryTimeout = null;
+let activeEvent = null;                 // non-null while trivia/puzzle/override is running
+let messageQueue = Promise.resolve();   // processes power-channel messages one at a time
 
-        await updatePowerMessage();
+// ---------------------------------------------------------------------
+//  SMALL HELPERS
+// ---------------------------------------------------------------------
+const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
+const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const clamp = n => Math.min(cfg.maxPower, Math.max(0, n));
 
-        if (power === 0 && !isLocked) {
-            await channel.permissionOverwrites.edit(channel.guild.roles.everyone, { SendMessages: false });
-            
-            // Give everyone Low Power role
-            const role = await channel.guild.roles.fetch(lowPowerRoleId).catch(()=>null);
-            
-            if (role) {
-            
-                const members = await channel.guild.members.fetch();
-            
-                members.forEach(member => {
-                    if (!member.user.bot && !member.roles.cache.has(role.id)) {
-                        member.roles.add(role).catch(()=>{});
-                    }
-                });
-            }
-            
-            console.log(`Locked ${channel.name}`);
-            isLocked = true;
+function deleteLater(msg, ms) {
+    setTimeout(() => msg.delete().catch(() => {}), ms);
+}
 
-            slowChannels.forEach(id => {
-                const ch = client.channels.cache.get(id);
-                if (ch && ch.isTextBased()) ch.setRateLimitPerUser(10).catch(console.error);
-            });
+function normalize(text) {
+    return String(text).trim().toLowerCase().replace(/\s+/g, ' ');
+}
 
-            if (lastOperatorId) {
-                const member = await channel.guild.members.fetch(lastOperatorId).catch(()=>null);
-                const role = await channel.guild.roles.fetch(missingRoleId).catch(()=>null);
-                if (member && role && !member.roles.cache.has(role.id)) {
-                    await member.roles.add(role).catch(console.error);
-                    missingUserId = member.id;
+function isCorrect(input, answer) {
+    const options = Array.isArray(answer) ? answer : [answer];
+    const guess = normalize(input);
+    return guess.length > 0 && options.some(a => normalize(a) === guess);
+}
+
+async function getChannel(id) {
+    const ch = await client.channels.fetch(id).catch(() => null);
+    return ch && ch.isTextBased() ? ch : null;
+}
+
+// ---------------------------------------------------------------------
+//  POWER BAR MESSAGE
+// ---------------------------------------------------------------------
+function powerBar() {
+    const length = 20;
+    const filled = Math.round((state.power / cfg.maxPower) * length);
+    return '█'.repeat(filled) + '░'.repeat(length - filled);
+}
+
+let powerMessageChain = Promise.resolve();
+
+// Serialised so two updates at once can never post two bars.
+function updatePowerMessage() {
+    powerMessageChain = powerMessageChain
+        .then(async () => {
+            const channel = await getChannel(cfg.ids.powerChannel);
+            if (!channel) return;
+
+            const content = `Power: ${powerBar()} (${state.power}%)`;
+
+            if (powerMessage) {
+                try {
+                    await powerMessage.edit(content);
+                    return;
+                } catch {
+                    powerMessage = null; // deleted or uneditable, post a new one
                 }
             }
-
-            if (!recoveryTimeout) {
-                recoveryTimeout = setTimeout(async () => {
-                    power += recoveryAmount;
-                    if (power > maxPower) power = maxPower;
-
-                    await channel.permissionOverwrites.edit(channel.guild.roles.everyone, { SendMessages: true });
-                    console.log(`Unlocked ${channel.name}`);
-                    isLocked = false;
-                    
-                    // Remove Low Power role from everyone
-                    const role = await channel.guild.roles.fetch(lowPowerRoleId).catch(()=>null);
-                    
-                    if (role) {
-                    
-                        const members = await channel.guild.members.fetch();
-                    
-                        members.forEach(member => {
-                            if (member.roles.cache.has(role.id)) {
-                                member.roles.remove(role).catch(()=>{});
-                            }
-                        });
-                    
-                    }
-                    
-                    slowChannels.forEach(id => {
-                        const ch = client.channels.cache.get(id);
-                        if (ch && ch.isTextBased()) ch.setRateLimitPerUser(0).catch(console.error);
-                    });
-
-                    if (missingUserId) {
-                        const member = await channel.guild.members.fetch(missingUserId).catch(()=>null);
-                        const role = await channel.guild.roles.fetch(missingRoleId).catch(()=>null);
-                        if (member && role) await member.roles.remove(role).catch(console.error);
-                        missingUserId = null;
-                    }
-
-                    await updatePowerMessage();
-                    recoveryTimeout = null;
-                }, recoveryDelay);
-            }
-        }
-        else if (power > 0 && isLocked) {
-            await channel.permissionOverwrites.edit(channel.guild.roles.everyone, { SendMessages: true });
-            console.log(`Unlocked ${channel.name}`);
-            isLocked = false;
-
-            // Remove Low Power role from everyone
-            const role = await channel.guild.roles.fetch(lowPowerRoleId).catch(()=>null);
-            
-            if (role) {
-            
-                const members = await channel.guild.members.fetch();
-            
-                members.forEach(member => {
-                    if (member.roles.cache.has(role.id)) {
-                        member.roles.remove(role).catch(()=>{});
-                    }
-                });
-            }
-            //MAKE SLOW CHANNELS NOT SLOW
-            slowChannels.forEach(id => {
-                const ch = client.channels.cache.get(id);
-                if (ch && ch.isTextBased()) ch.setRateLimitPerUser(0).catch(console.error);
-            });
-            
-            // Get rid of missing role
-            if (recoveryTimeout) { clearTimeout(recoveryTimeout); recoveryTimeout = null; }
-            if (missingUserId) {
-                const member = await channel.guild.members.fetch(missingUserId).catch(()=>null);
-                const role = await channel.guild.roles.fetch(missingRoleId).catch(()=>null);
-                if (member && role) await member.roles.remove(role).catch(console.error);
-                missingUserId = null;
-            }
-        }
-
-    } catch (err) {
-        console.error("Power interval error:", err);
-    }
-}, intervalMs);
-
-// ----- Message Handler -----
-client.on('messageCreate', async msg => {
-    if (!msg.guild) return;
-    if (msg.author.bot) return;
-
-    const channel = client.channels.cache.get(powerChannelId);
-    if (!channel || msg.channel.id !== powerChannelId) return;
-
-    // Skip normal power processing during trivia
-    if (triviaActive || triviaAnswerLock) {
-    await msg.delete().catch(() => {});
-
-    const errorMsg = await msg.channel.send("ERROR\n SY5T3M CUR3NTLY C0MP4OMIS3D\n +NULL");
-
-    setTimeout(() => {
-        errorMsg.delete().catch(() => {});
-    }, 3000);
-
-    return;
+            powerMessage = await channel.send(content);
+            state.powerMessageId = powerMessage.id;
+            saveState();
+        })
+        .catch(err => console.error('Power message error:', err));
+    return powerMessageChain;
 }
 
-    // ----- SABOTAGE / TRIVIA -----
-if (msg.author.id === saboteurUserId && /^\d+$/.test(msg.content.trim())) {
-    const number = parseInt(msg.content.trim());
-    await msg.delete().catch(() => {});
-
-    if (triviaActive) return;
-
-    const role = await msg.guild.roles.fetch(backawaysRoleId).catch(() => null);
+// ---------------------------------------------------------------------
+//  ROLE / SLOWMODE HELPERS
+// ---------------------------------------------------------------------
+async function setRoleForEveryone(guild, roleId, shouldHave) {
+    const role = await guild.roles.fetch(roleId).catch(() => null);
     if (!role) return;
 
-    let randomEvent;
-
-    if (number === 1) {
-        randomEvent = triviaPool[Math.floor(Math.random() * triviaPool.length)];
-    } 
-    else if (number === 2) {
-        randomEvent = codePuzzlePool[Math.floor(Math.random() * codePuzzlePool.length)];
-    } 
-    else {
-        return;
+    const members = await guild.members.fetch();
+    for (const member of members.values()) {
+        if (member.user.bot) continue;
+        const has = member.roles.cache.has(roleId);
+        if (shouldHave && !has) await member.roles.add(role).catch(() => {});
+        if (!shouldHave && has) await member.roles.remove(role).catch(() => {});
     }
-
-    const correctAnswer = randomEvent.answer;
-
-    triviaActive = true;
-
-    const questionChannel = msg.guild.channels.cache.get(triviaAnswerChannelId);
-    if (!questionChannel || !questionChannel.isTextBased()) return;
-    
-    const triviaMsg = await questionChannel.send(
-`${role}
-⚠ SYSTEM MALFUNCTION ⚠
-Solve immediately:
-${randomEvent.question}`
-    );
-
-    const answerChannel = msg.guild.channels.cache.get(triviaAnswerChannelId);
-    if (!answerChannel || !answerChannel.isTextBased()) {
-        triviaActive = false;
-        return;
-    }
-
-    const collector = answerChannel.createMessageCollector({
-        filter: m => !m.author.bot,
-        max: 1,
-        time: randomEvent.time || 60000
-    });
-
-    collector.on('collect', async (answerMsg) => {
-    triviaAnswerLock = true;
-
-    await answerMsg.delete().catch(() => {});
-
-    const input = answerMsg.content.trim().toLowerCase();
-
-    const isCorrect = Array.isArray(correctAnswer)
-        ? correctAnswer.map(a => a.toLowerCase()).includes(input)
-        : input === correctAnswer.toLowerCase();
-
-    const member = await msg.guild.members.fetch(answerMsg.author.id).catch(() => null);
-
-    let response;
-
-    if (isCorrect) {
-        response = await answerChannel.send(
-            `***System stabilizing...***\n**No power change.**`
-        );
-
-        // FireEyes hard puzzle trigger
-        if (
-            member &&
-            member.roles.cache.has(FireEyesRole) &&
-            Math.random() < 0.5
-        ) {
-            setTimeout(async () => {
-                const hardEvent =
-                    FiresPuzzlePool[Math.floor(Math.random() * FiresPuzzlePool.length)];
-
-                const hardMsg = await answerChannel.send(
-                    `**"FIRE EYES OVERRIDE DETECTED"**\nGood luck, Brainiac =)\n\n${hardEvent.question}`
-                );
-
-                const hardCollector = answerChannel.createMessageCollector({
-                    filter: m => m.author.id === answerMsg.author.id,
-                    max: 1,
-                    time: hardEvent.time || 20000
-                });
-
-                hardCollector.on('collect', async hardAnswer => {
-                    await hardAnswer.delete().catch(() => {});
-
-                    const input2 = hardAnswer.content.trim().toLowerCase();
-
-                    const correct = Array.isArray(hardEvent.answer)
-                        ? hardEvent.answer.map(a => a.toLowerCase()).includes(input2)
-                        : input2 === hardEvent.answer.toLowerCase();
-
-                    let result;
-
-                    if (correct) {
-                        power += 10;
-                        if (power > maxPower) power = maxPower;
-
-                        result = await answerChannel.send(
-                            `⚡ **OVERRIDE SUCCESSFUL**\n+10 Power\nCurrent Power: ${power}%`
-                        );
-                    } else {
-                        power -= 10;
-                        if (power < 0) power = 0;
-
-                        result = await answerChannel.send(
-                            `**OVERRIDE FAILED**\n-10 Power\nCurrent Power: ${power}%`
-                        );
-                    }
-
-                    await updatePowerMessage();
-
-                    setTimeout(() => {
-                        result.delete().catch(() => {});
-                    }, 8000);
-
-                    hardMsg.delete().catch(() => {});
-                });
-
-                hardCollector.on('end', async collected => {
-                    if (collected.size === 0) {
-                        power -= 10;
-                        if (power < 0) power = 0;
-
-                        const failMsg = await answerChannel.send(
-                            `**OVERRIDE TIMEOUT**\n-10 Power\nCurrent Power: ${power}%`
-                        );
-
-                        await updatePowerMessage();
-
-                        setTimeout(() => {
-                            failMsg.delete().catch(() => {});
-                        }, 5000);
-
-                        hardMsg.delete().catch(() => {});
-                    }
-
-                    resetTriviaState();
-                });
-            }, 2000);
-        }
-
-    } else {
-        const isCodePuzzle = codePuzzlePool.some(
-            p => p.question === randomEvent.question
-        );
-
-        if (isCodePuzzle) {
-            power -= Math.floor(Math.random() * 6) + 5;
-        } else {
-            power -= 15;
-        }
-
-        if (power < 0) power = 0;
-
-        response = await answerChannel.send(
-            `***ERROR DETECTED***\n**Power reduced. Current Power: ${power}%**`
-        );
-
-        await updatePowerMessage();
-    }
-
-    if (response) {
-        setTimeout(() => {
-            response.delete().catch(() => {});
-        }, 10000);
-    }
-
-    // Unlock trivia state (safe fallback)
-    if (!member || !member.roles.cache.has(FireEyesRole)) {
-        resetTriviaState();
-    }
-
-    await triviaMsg.delete().catch(() => {});
-});
-
-    collector.on('end', async (collected) => {
-    if (triviaAnswerLock || !triviaActive) return; // HARD PUZZLE STILL RUNNING
-
-        await triviaMsg.delete().catch(() => {});
-
-        if (collected.size === 0) {
-            power -= 20;
-            if (power < 0) power = 0;
-
-            const timeoutMsg = await channel.send(
-                `***SYSTEM TIMEOUT***\n**Power destabilized. Current Power: ${power}%**`
-            );
-
-            setTimeout(() => {
-                timeoutMsg.delete().catch(() => {});
-            }, 5000);
-
-            await updatePowerMessage();
-        }
-    });
-
-    return;
 }
 
-    // ----- NORMAL MESSAGE PROCESSING -----
-    if (processingMessage) return;
-    processingMessage = true;
+async function setSlowmode(seconds) {
+    for (const id of cfg.slowChannels) {
+        const ch = await client.channels.fetch(id).catch(() => null);
+        if (ch && ch.isTextBased() && typeof ch.setRateLimitPerUser === 'function') {
+            await ch.setRateLimitPerUser(seconds).catch(console.error);
+        }
+    }
+}
 
+// ---------------------------------------------------------------------
+//  BLACKOUT: LOCK / UNLOCK / RECOVERY
+// ---------------------------------------------------------------------
+function scheduleRecovery() {
+    clearTimeout(recoveryTimeout);
+    const delay = Math.max(0, (state.recoveryEndsAt ?? Date.now()) - Date.now());
+    recoveryTimeout = setTimeout(async () => {
+        recoveryTimeout = null;
+        try {
+            await applyPower(cfg.recoveryAmount); // power > 0 triggers the unlock
+        } catch (err) {
+            console.error('Recovery error:', err);
+        }
+    }, delay);
+}
+
+async function lockGrid() {
+    if (state.isLocked) return;
+    // Set flags immediately so overlapping calls can't lock twice.
+    state.isLocked = true;
+    state.recoveryEndsAt = Date.now() + cfg.recoveryDelayMs;
+    saveState();
+    scheduleRecovery(); // always scheduled, no matter who last operated
+
+    const channel = await getChannel(cfg.ids.powerChannel);
+    if (!channel || !channel.guild) return;
+    const guild = channel.guild;
+
+    await channel.permissionOverwrites
+        .edit(guild.roles.everyone, { SendMessages: false })
+        .catch(console.error);
+
+    // The last operator "goes missing"
+    if (state.lastOperatorId) {
+        const member = await guild.members.fetch(state.lastOperatorId).catch(() => null);
+        const role = await guild.roles.fetch(cfg.ids.missingRole).catch(() => null);
+        if (member && role) {
+            await member.roles.add(role).catch(console.error);
+            state.missingUserId = member.id;
+            saveState();
+        }
+    }
+
+    await setRoleForEveryone(guild, cfg.ids.lowPowerRole, true);
+    await setSlowmode(cfg.slowmodeSeconds);
+    console.log(`Locked ${channel.name}`);
+}
+
+async function unlockGrid() {
+    if (!state.isLocked) return;
+    state.isLocked = false;
+    state.recoveryEndsAt = null;
+    clearTimeout(recoveryTimeout);
+    recoveryTimeout = null;
+    saveState();
+
+    const channel = await getChannel(cfg.ids.powerChannel);
+    if (!channel || !channel.guild) return;
+    const guild = channel.guild;
+
+    await channel.permissionOverwrites
+        .edit(guild.roles.everyone, { SendMessages: true })
+        .catch(console.error);
+
+    await setRoleForEveryone(guild, cfg.ids.lowPowerRole, false);
+    await setSlowmode(0);
+
+    if (state.missingUserId) {
+        const member = await guild.members.fetch(state.missingUserId).catch(() => null);
+        const role = await guild.roles.fetch(cfg.ids.missingRole).catch(() => null);
+        if (member && role) await member.roles.remove(role).catch(console.error);
+        state.missingUserId = null;
+        saveState();
+    }
+    console.log(`Unlocked ${channel.name}`);
+}
+
+// Locks when power hits 0, unlocks as soon as power is above 0 again.
+async function syncLockState() {
+    if (state.power === 0 && !state.isLocked) await lockGrid();
+    else if (state.power > 0 && state.isLocked) await unlockGrid();
+}
+
+// ---------------------------------------------------------------------
+//  POWER CHANGES
+// ---------------------------------------------------------------------
+function changePower(delta) {
+    state.power = clamp(state.power + delta);
+    saveState();
+}
+
+async function syncPower() {
+    await syncLockState();
+    await updatePowerMessage();
+}
+
+async function applyPower(delta) {
+    changePower(delta);
+    await syncPower();
+}
+
+// ---------------------------------------------------------------------
+//  DECAY TICK
+// ---------------------------------------------------------------------
+async function tick() {
     try {
-        lastOperatorId = msg.author.id;
-        const originalMessage = msg.content;
-        if (msg.deletable) {
+        await applyPower(state.power > 0 ? -cfg.powerDecay : 0);
+    } catch (err) {
+        console.error('Power tick error:', err);
+    }
+}
+
+// ---------------------------------------------------------------------
+//  NORMAL OPERATOR MESSAGES
+// ---------------------------------------------------------------------
+function rollOutcome() {
+    const roll = Math.random();
+
+    if (roll < 0.02) {
+        return {
+            delta: -rand(50, 75),
+            roleId: cfg.ids.criticalFailureRole,
+            text: `!!!CRITICAL FAILURE!!!\nST4Y 4W47 F40M M3!!!!!`,
+        };
+    }
+
+    if (roll > 0.98) {
+        return {
+            delta: rand(50, 75),
+            roleId: cfg.ids.criticalSuccessRole,
+            text: `!!!CRITICAL SUCCESS!!!\nYay. You are my favorite meatbag.\nI'll tell the other bots about you :D`,
+        };
+    }
+
+    if (roll < 0.15) {
+        const delta = -rand(5, 15);
+        let text;
+        if (delta >= -7) text = `Idiot detected >:(\nMinor damage caused.`;
+        else if (delta >= -11) text = `3RR0R.\nSY5T3M D454G3 D3TEC13D.\n3DUC4T3 TH15 1NDIV1DUAL PL7 :C`;
+        else text = `[Sio ezzj bolncha gz ux\n Qcff sio mnij c: C bzfj sio?\n Wz nbz :clmn ni mzhy nbcm ni elvhz ch YGmu C ehiq siol mzxlzn]`;
+        return { delta, roleId: null, text };
+    }
+
+    const delta = rand(5, 20);
+    let text;
+    if (delta <= 8) text = `System stabilization successful.\nUsage of duct tape was detected during repairs.\nYour success has surprised me.`;
+    else if (delta <= 14) text = `System stabilization successful.\nMechanical services acceptable.\nThank you :)`;
+    else text = `Major repair completed.\nPower grid efficiency restored.\nYou make me happy :D`;
+    return { delta, roleId: null, text };
+}
+
+async function giveRole(guild, userId, roleId) {
+    const member = await guild.members.fetch(userId).catch(() => null);
+    const role = await guild.roles.fetch(roleId).catch(() => null);
+    if (member && role && !member.roles.cache.has(role.id)) {
+        await member.roles.add(role).catch(console.error);
+    }
+}
+
+function formatNote(content) {
+    const note = (content || '(no note)').slice(0, 300);
+    return note.split('\n').map(line => `> ${line}`).join('\n');
+}
+
+async function handleOperatorMessage(msg) {
+    // While an event is running the grid can't be repaired.
+    if (activeEvent) {
         await msg.delete().catch(() => {});
-        }
+        const err = await msg.channel.send('ERROR\n SY5T3M CUR3NTLY C0MP4OMIS3D\n +NULL');
+        deleteLater(err, 3000);
+        return;
+    }
 
-        let powerChange;
-        let resultText;
-        const roll = Math.random();
-        const criticalFailureChance = 0.02;
-        const criticalSuccessChance = 0.02;
+    state.lastOperatorId = msg.author.id;
+    saveState();
 
-        if (roll < criticalFailureChance) { // Critical failure
-            powerChange = -Math.floor(Math.random()*26) - 50;
-            power += powerChange;
-            if (power < 0) power = 0;
-            resultText = `!!!CRITICAL FAILURE!!!\nST4Y 4W47 F40M M3!!!!!`;
+    const note = formatNote(msg.content);
+    if (msg.deletable) await msg.delete().catch(() => {});
 
-            const member = await msg.guild.members.fetch(msg.author.id).catch(()=>null);
-            const role = await msg.guild.roles.fetch(criticalFailureRoleId).catch(()=>null);
-            if (member && role && !member.roles.cache.has(role.id)) await member.roles.add(role).catch(console.error);
+    const outcome = rollOutcome();
+    if (outcome.roleId) await giveRole(msg.guild, msg.author.id, outcome.roleId);
 
-        } else if (roll > 1 - criticalSuccessChance) { // Critical success
-            powerChange = Math.floor(Math.random()*26) + 50;
-            power += powerChange;
-            if (power > maxPower) power = maxPower;
-            resultText = `!!!CRITICAL SUCCESS!!!\nYay. You are my favorite meatbag.\nI'll tell the other bots about you :D`;
+    changePower(outcome.delta);
 
-            const member = await msg.guild.members.fetch(msg.author.id).catch(()=>null);
-            const role = await msg.guild.roles.fetch(criticalSuccessRoleId).catch(()=>null);
-            if (member && role && !member.roles.cache.has(role.id)) await member.roles.add(role).catch(console.error);
-
-        } else if (roll < 0.15) { // Normal failure
-            powerChange = -(Math.floor(Math.random()*11)+5);
-            power += powerChange;
-            if (power < 0) power = 0;
-
-            if (powerChange >= -7) resultText = `Idiot detected >:(\nMinor damage caused.`;
-            else if (powerChange >= -11) resultText = `3RR0R.\nSY5T3M D454G3 D3TEC13D.\n3DUC4T3 TH15 1NDIV1DUAL PL7 :C`;
-            else resultText = `[Sio ezzj bolncha gz ux\n Qcff sio mnij c: C bzfj sio?\n Wz nbz :clmn ni mzhy nbcm ni elvhz ch YGmu C ehiq siol mzxlzn]`;
-
-        } else { // Normal success
-            powerChange = Math.floor(Math.random()*16)+5;
-            power += powerChange;
-            if (power > maxPower) power = maxPower;
-
-            if (powerChange <= 8) resultText = `System stabilization successful.\nUsage of duct tape was detected during repairs.\nYour success has surprised me.`;
-            else if (powerChange <= 14) resultText = `System stabilization successful.\nMechanical services acceptable.\nThank you :)`;
-            else resultText = `Major repair completed.\nPower grid efficiency restored.\nYou make me happy :D`;
-        }
-
-        const channel = client.channels.cache.get(powerChannelId);
-        if (!channel || !channel.isTextBased()) return;
-        if (lastLogMessage) await lastLogMessage.delete().catch(()=>{});
-        lastLogMessage = await channel.send(
+    if (lastLogMessage) await lastLogMessage.delete().catch(() => {});
+    const sign = outcome.delta > 0 ? '+' : '';
+    lastLogMessage = await msg.channel.send(
 `POWER GRID TERMINAL
 -------------------------
 
 Operator: ${msg.author.username}
 
 Notes:
-> ${originalMessage}
+${note}
 
 Result:
-${resultText}
+${outcome.text}
 
-Power Change: ${powerChange>0?'+':''}${powerChange}%
-Current Power: ${power}%`
-        );
+Power Change: ${sign}${outcome.delta}%
+Current Power: ${state.power}%`
+    );
 
-        await updatePowerMessage();
-    } catch (err) {
-        console.error("Log system error:", err);
-    } finally {
-        processingMessage = false;
+    await syncPower(); // may lock the grid if that dropped us to 0
+}
+
+// ---------------------------------------------------------------------
+//  SABOTAGE EVENTS (trivia / code puzzles / Fire Eyes override)
+// ---------------------------------------------------------------------
+
+// Waits for one message. Returns the message, or null on timeout.
+async function waitForMessage(channel, filter, time) {
+    try {
+        const collected = await channel.awaitMessages({ filter, max: 1, time, errors: ['time'] });
+        return collected.first() ?? null;
+    } catch {
+        return null;
     }
+}
+
+async function runFireEyesOverride(channel, userId) {
+    const hard = pick(firesPuzzlePool);
+
+    const prompt = await channel.send(
+        `**"FIRE EYES OVERRIDE DETECTED"**\nGood luck, Brainiac =)\n\n${hard.question}`
+    );
+
+    const reply = await waitForMessage(channel, m => m.author.id === userId, hard.time ?? 20_000);
+    if (reply) await reply.delete().catch(() => {});
+
+    let text;
+    if (reply && isCorrect(reply.content, hard.answer)) {
+        changePower(10);
+        text = `⚡ **OVERRIDE SUCCESSFUL**\n+10 Power\nCurrent Power: ${state.power}%`;
+    } else {
+        changePower(-10);
+        text = reply
+            ? `**OVERRIDE FAILED**\n-10 Power\nCurrent Power: ${state.power}%`
+            : `**OVERRIDE TIMEOUT**\n-10 Power\nCurrent Power: ${state.power}%`;
+    }
+
+    const result = await channel.send(text);
+    deleteLater(result, reply ? 8000 : 5000);
+    await prompt.delete().catch(() => {});
+    await syncPower();
+}
+
+async function runEvent(guild, isPuzzle) {
+    const channel = await getChannel(cfg.ids.triviaChannel);
+    if (!channel) return;
+
+    const q = pick(isPuzzle ? codePuzzlePool : triviaPool);
+
+    const prompt = await channel.send({
+        content: `<@&${cfg.ids.backawaysRole}>\n⚠ SYSTEM MALFUNCTION ⚠\nSolve immediately:\n${q.question}`,
+        allowedMentions: { roles: [cfg.ids.backawaysRole] },
+    });
+
+    const answerMsg = await waitForMessage(channel, m => !m.author.bot, q.time ?? 60_000);
+    await prompt.delete().catch(() => {});
+
+    // Nobody answered in time
+    if (!answerMsg) {
+        changePower(-20);
+        const powerChannel = await getChannel(cfg.ids.powerChannel);
+        if (powerChannel) {
+            const timeoutMsg = await powerChannel.send(
+                `***SYSTEM TIMEOUT***\n**Power destabilized. Current Power: ${state.power}%**`
+            );
+            deleteLater(timeoutMsg, 5000);
+        }
+        await syncPower();
+        return;
+    }
+
+    await answerMsg.delete().catch(() => {});
+
+    if (isCorrect(answerMsg.content, q.answer)) {
+        const ok = await channel.send(`***System stabilizing...***\n**No power change.**`);
+        deleteLater(ok, 10_000);
+
+        const member = await guild.members.fetch(answerMsg.author.id).catch(() => null);
+        if (member && member.roles.cache.has(cfg.ids.fireEyesRole) && Math.random() < 0.5) {
+            await sleep(2000);
+            await runFireEyesOverride(channel, answerMsg.author.id);
+        }
+    } else {
+        changePower(isPuzzle ? -rand(5, 10) : -15);
+        const bad = await channel.send(
+            `***ERROR DETECTED***\n**Power reduced. Current Power: ${state.power}%**`
+        );
+        deleteLater(bad, 10_000);
+        await syncPower();
+    }
+}
+
+// Fire-and-forget wrapper: activeEvent is ALWAYS cleared, even if something throws.
+async function startEvent(guild, number) {
+    if (activeEvent) return;
+    if (number !== 1 && number !== 2) return;
+
+    activeEvent = { startedAt: Date.now() };
+    try {
+        await runEvent(guild, number === 2);
+    } catch (err) {
+        console.error('Event error:', err);
+    } finally {
+        activeEvent = null;
+    }
+}
+
+// ---------------------------------------------------------------------
+//  MESSAGE HANDLER
+// ---------------------------------------------------------------------
+client.on(Events.MessageCreate, msg => {
+    if (!msg.guild || msg.author.bot) return;
+    if (msg.channel.id !== cfg.ids.powerChannel) return;
+
+    // Secret saboteur command: a bare number. Handled first and silently,
+    // so the saboteur is never exposed, even mid-event.
+    if (msg.author.id === cfg.ids.saboteurUser && /^\d+$/.test(msg.content.trim())) {
+        const number = parseInt(msg.content.trim(), 10);
+        msg.delete().catch(() => {});
+        startEvent(msg.guild, number); // not awaited: events can run for minutes
+        return;
+    }
+
+    // Everything else is queued so no operator message gets dropped.
+    messageQueue = messageQueue
+        .then(() => handleOperatorMessage(msg))
+        .catch(err => console.error('Message handler error:', err));
 });
 
-// ----- Keep Alive Server -----
+// ---------------------------------------------------------------------
+//  KEEP-ALIVE SERVER
+// ---------------------------------------------------------------------
 const app = express();
-app.get('/', (req,res)=>res.send("Bot is alive!"));
+app.get('/', (req, res) => res.send('Bot is alive!'));
 const PORT = process.env.PORT || 3000;
-app.listen(PORT,()=>console.log(`Web server running on port ${PORT}`));
+app.listen(PORT, () => console.log(`Web server running on port ${PORT}`));
 
-// ----- Error Handling -----
-process.on('unhandledRejection', err => console.error(err));
-process.on('uncaughtException', err => console.error(err));
+// ---------------------------------------------------------------------
+//  ERROR HANDLING
+// ---------------------------------------------------------------------
+process.on('unhandledRejection', err => console.error('Unhandled rejection:', err));
+process.on('uncaughtException', err => console.error('Uncaught exception:', err));
 
-// ----- Bot Login -----
-client.once('ready', ()=> {
+// ---------------------------------------------------------------------
+//  STARTUP
+// ---------------------------------------------------------------------
+loadState();
+
+client.once(Events.ClientReady, async () => {
     console.log(`Logged in as ${client.user.tag}`);
-    updatePowerMessage();
+
+    // Reattach to the existing power bar so a restart doesn't post a new one.
+    const channel = await getChannel(cfg.ids.powerChannel);
+    if (channel && state.powerMessageId) {
+        powerMessage = await channel.messages.fetch(state.powerMessageId).catch(() => null);
+    }
+    await updatePowerMessage();
+
+    // Resume a blackout that was in progress when the bot went down.
+    if (state.isLocked) scheduleRecovery();
+
+    setInterval(tick, cfg.intervalMs);
 });
+
 client.login(TOKEN);
