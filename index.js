@@ -460,6 +460,15 @@ async function handleOperatorMessage(msg) {
         return;
     }
 
+    // Whoever holds the Critical Failure role is refused: the bot won't be worked on.
+    const operator = msg.member ?? await msg.guild.members.fetch(msg.author.id).catch(() => null);
+    if (operator && operator.roles.cache.has(cfg.ids.criticalFailureRole)) {
+        await msg.delete().catch(() => {});
+        const refusal = await msg.channel.send('4CC3SS D3N13D.\n ST4Y 4W47 F40M M3.');
+        deleteLater(refusal, 4000);
+        return;
+    }
+
     // Per-user cooldown so nobody can spam repair attempts for free rolls.
     const bypass = cfg.adminsBypassCooldown &&
         msg.member?.permissions.has(PermissionFlagsBits.Administrator);
