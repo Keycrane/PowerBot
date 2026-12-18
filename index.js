@@ -310,6 +310,9 @@ async function unlockGrid() {
         .catch(console.error);
 
     await setRoleForEveryone(guild, cfg.ids.lowPowerRole, false);
+    // The critical success / failure titles reset when the blackout ends
+    await setRoleForEveryone(guild, cfg.ids.criticalSuccessRole, false);
+    await setRoleForEveryone(guild, cfg.ids.criticalFailureRole, false);
     await setSlowmode(0);
 
     if (state.missingUserId) {
@@ -396,11 +399,20 @@ function rollOutcome() {
     return { delta, roleId: null, text };
 }
 
-async function giveRole(guild, userId, roleId) {
-    const member = await guild.members.fetch(userId).catch(() => null);
+// Gives a role to one user and takes it away from everyone else,
+// so only the most recent critical success / failure holds the title.
+async function setSoleHolder(guild, roleId, userId) {
     const role = await guild.roles.fetch(roleId).catch(() => null);
-    if (member && role && !member.roles.cache.has(role.id)) {
-        await member.roles.add(role).catch(console.error);
+    if (!role) return;
+
+    const members = await guild.members.fetch();
+    for (const member of members.values()) {
+        const has = member.roles.cache.has(roleId);
+        if (member.id === userId) {
+            if (!has) await member.roles.add(role).catch(console.error);
+        } else if (has) {
+            await member.roles.remove(role).catch(() => {});
+        }
     }
 }
 
@@ -439,7 +451,7 @@ async function handleOperatorMessage(msg) {
     if (msg.deletable) await msg.delete().catch(() => {});
 
     const outcome = rollOutcome();
-    if (outcome.roleId) await giveRole(msg.guild, msg.author.id, outcome.roleId);
+    if (outcome.roleId) await setSoleHolder(msg.guild, outcome.roleId, msg.author.id);
 
     changePower(outcome.delta);
 
