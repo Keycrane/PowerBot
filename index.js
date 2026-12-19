@@ -253,16 +253,42 @@ function updatePowerMessage() {
 // ---------------------------------------------------------------------
 //  ROLE / SLOWMODE HELPERS
 // ---------------------------------------------------------------------
+// Discord rate-limits full member-list requests (a few per 30 seconds), so the
+// list is fetched at most once per MEMBER_FETCH_COOLDOWN and the cache is used
+// the rest of the time. The GuildMembers intent keeps the cache up to date.
+const MEMBER_FETCH_COOLDOWN = 10 * 60 * 1000;
+let lastMemberFetch = 0;
+
+async function getAllMembers(guild) {
+    const now = Date.now();
+    const cacheIncomplete = guild.members.cache.size < guild.memberCount;
+    if (cacheIncomplete && now - lastMemberFetch > MEMBER_FETCH_COOLDOWN) {
+        lastMemberFetch = now;
+        try {
+            await guild.members.fetch();
+        } catch (err) {
+            console.error('Member fetch failed, using cached members:', err.message);
+        }
+    }
+    return guild.members.cache;
+}
+
 async function setRoleForEveryone(guild, roleId, shouldHave) {
     const role = await guild.roles.fetch(roleId).catch(() => null);
     if (!role) return;
 
-    const members = await guild.members.fetch();
+    if (!shouldHave) {
+        // Only members who currently have the role matter, and role.members is cache-based.
+        for (const member of [...role.members.values()]) {
+            await member.roles.remove(role).catch(() => {});
+        }
+        return;
+    }
+
+    const members = await getAllMembers(guild);
     for (const member of members.values()) {
-        if (member.user.bot) continue;
-        const has = member.roles.cache.has(roleId);
-        if (shouldHave && !has) await member.roles.add(role).catch(() => {});
-        if (!shouldHave && has) await member.roles.remove(role).catch(() => {});
+        if (member.user.bot || member.roles.cache.has(roleId)) continue;
+        await member.roles.add(role).catch(() => {});
     }
 }
 
@@ -435,14 +461,15 @@ async function setSoleHolder(guild, roleId, userId) {
     const role = await guild.roles.fetch(roleId).catch(() => null);
     if (!role) return;
 
-    const members = await guild.members.fetch();
-    for (const member of members.values()) {
-        const has = member.roles.cache.has(roleId);
-        if (member.id === userId) {
-            if (!has) await member.roles.add(role).catch(console.error);
-        } else if (has) {
-            await member.roles.remove(role).catch(() => {});
-        }
+    // Take it from everyone else who holds it (cache-based, no gateway request)
+    for (const member of [...role.members.values()]) {
+        if (member.id !== userId) await member.roles.remove(role).catch(() => {});
+    }
+
+    // Give it to the new holder (single-user lookup, not a full member fetch)
+    const holder = await guild.members.fetch(userId).catch(() => null);
+    if (holder && !holder.roles.cache.has(roleId)) {
+        await holder.roles.add(role).catch(console.error);
     }
 }
 
@@ -792,7 +819,10 @@ client.once(Events.ClientReady, async () => {
     }
     await updatePowerMessage();
 
-    if (channel && channel.guild) await registerCommands(channel.guild);
+    if (channel && channel.guild) {
+        await registerCommands(channel.guild);
+        await getAllMembers(channel.guild); // warm the member cache once at startup
+    }
 
     // Resume a blackout that was in progress when the bot went down.
     if (state.isLocked) scheduleRecovery();
